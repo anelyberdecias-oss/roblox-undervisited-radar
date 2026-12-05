@@ -11,37 +11,47 @@ Method, in four steps:
     each game's daily visit counts are winsorised: nothing may exceed
     3.0x the median of that game's own nonzero days.  Zeros stay zero.
 
-2.  Level + growth.  A game's current level blends the median of its last
-    3 (capped) days with the mean of its last 7, so one odd day cannot
-    dominate either way.  Its growth rate is the least-squares slope of
-    log(daily visits) against day index, shrunk toward zero by
-    obs/(obs + 3.0) -- a trend seen on few days is trusted less.  The rate
-    is then adjusted for staying power: players who favourite a game or
-    sit in long sessions signal a title that keeps its audience.  The
-    favourite ratio (centred on 0.05) and the average session length
-    (centred on 13 minutes) each carry weight 0.3, and the combined
-    multiplier is clamped to [0.3, 2.0] so it can dampen but never invent
-    a trend.  Finally the whole platform's mood is added: the median
-    log-slope of established games (>= 25,000 visits), weighted 2.0,
-    because in a rising week everything floats a little higher.
+2.  Level + growth.  A game's current level blends two views of its
+    recent (capped) traffic: the calendar view (median of the last 3
+    days, mean of the last 7) counts for about a third, and the
+    observed-days view -- the same statistics over the days the game
+    actually existed, ignoring the pre-release zeros -- counts for about
+    two thirds, because a three-day-old game is not half as strong as
+    its zero-padded calendar week suggests.  Its growth rate is the
+    least-squares slope of log(daily visits) against day index (with a
+    small admixture of the last-7-days slope), shrunk toward zero by
+    obs/(obs + shrink): the shrinkage is much stronger for games with
+    fewer than 7 observed days (shrink 10.7 instead of 5.7), because a
+    launch week's slope is mostly noise -- v1 trusted a 4-day-old game's
+    steep slope, projected it past 140,000, and it stalled near 52,000.
+    The rate is then adjusted for staying power: the favourite ratio
+    (weight 0.94, centred on 0.05) and the average session length
+    (weight 0.05, centred on 13 minutes) form a multiplier clamped to
+    [0.3, 2.0].  Games observed for at most 3 days get a tiny launch
+    allowance (0.0088 times the staying multiplier): a brand-new title
+    with real staying power can accelerate from a standing start.
+    Finally the platform's mood is added: the median log-slope of
+    established games (>= 25,000 visits), weighted 0.92.
 
-3.  Decaying projection.  Growth rarely stays exponential, so the rate is
-    projected 30 days forward with a daily decay of 0.94 applied inside
-    the cumulative exponent: day d contributes rate * 0.94**d to the
-    running log-growth, and the projected audience is level * exp(cum).
-    The final rate is clamped to [-0.05, 0.25] before projecting.  A game
-    is picked when its projected 30-day total reaches 0.65 of the
-    100,000-visit breakout line; at most 10 picks, best projection first.
+3.  Slow-decay projection.  The rate is projected 30 days forward with
+    a gentle daily decay of 0.9912 inside the cumulative exponent: day d
+    contributes rate * 0.9912**d to the running log-growth, and the
+    projected audience is level * exp(cumulative).  The final rate is
+    clamped to [-0.041, 0.201] before projecting.  A game is picked only
+    when its projected 30-day total reaches the full 100,000-visit
+    breakout line (factor 1.003) -- v2 is stricter than v1's 0.65,
+    because in quiet weeks every wrong pick dilutes the few right ones.
 
-4.  Quiet weeks.  If the platform slope falls below -0.017, the whole
-    catalogue is sliding and experience says nothing breaks out that
-    week -- the correct answer is an empty list, not a hopeful guess.
+4.  Quiet weeks.  When the platform slope is below -0.0057 the week is
+    quiet: the pick bar relaxes slightly (x0.953) but at most 3 games
+    may be named, since quiet weeks hide only a handful of breakouts.
+    If the platform slope falls below -0.017, the whole catalogue is
+    sliding and nothing breaks out -- the answer is an empty list.
 
-All constants (decay 0.94, pick threshold 0.65, empty-week threshold
--0.017, winsor cap 3x, shrinkage 3, rate cap 0.25, favourite/session
-weights 0.3, platform weight 2.0) were fitted on the contest kit's 12
-practice snapshots.  The program is deterministic: standard library
-only, no network, no clock, no randomness.
+All constants were fitted on the contest kit's 12 practice snapshots
+(coordinate + random search against the exact contest score, with the
+weakest snapshot's margin maximised).  The program is deterministic:
+standard library only, no network, no clock, no randomness.
 """
 
 import json
@@ -54,19 +64,28 @@ import sys
 ELIGIBLE_BELOW = 25000        # games must still be "undervisited"
 BREAKOUT_LINE = 100000        # visits a breakout must reach
 WINSOR_FACTOR = 3.0           # cap daily counts at 3x the game's median
-SHRINK = 3.0                  # slope shrinkage: rate *= obs / (obs + 3)
-RATE_MIN, RATE_MAX = -0.05, 0.25
-DECAY = 0.94                  # daily decay of the growth rate
+SHRINK = 5.65                 # slope shrinkage for established games
+SHRINK_YOUNG = 10.69          # much stronger shrinkage under 7 observed days
+YOUNG_OBS = 7
+RATE_MIN, RATE_MAX = -0.041, 0.201
+DECAY = 0.9912                # daily decay of the growth rate
 HORIZON_DAYS = 30
-PICK_FRACTION = 0.65          # projected total must reach 65% of the line
+PICK_FRACTION = 1.003         # projected total must reach the breakout line
 MAX_PICKS = 10
+QUIET_BAND = -0.0057          # below this platform slope the week is quiet
+QUIET_FRACTION = 0.953        # quiet-week pick bar multiplier
+QUIET_CAP = 3                 # quiet weeks: name at most 3 games
 QUIET_WEEK_SLOPE = -0.017     # below this platform slope: pick nothing
-PLATFORM_WEIGHT = 2.0
-FAV_WEIGHT = 0.3
-SESSION_WEIGHT = 0.3
+PLATFORM_WEIGHT = 0.92
+FAV_WEIGHT = 0.94
+SESSION_WEIGHT = 0.05
 FAV_CENTER, FAV_SCALE = 0.05, 10.0
 SESSION_CENTER, SESSION_SCALE = 13.0, 10.0
 STAY_MIN, STAY_MAX = 0.3, 2.0
+LEVEL_OBSERVED_MIX = 0.684    # weight of the observed-days level view
+SLOPE_RECENT_MIX = 0.025      # weight of the last-7-days slope
+LAUNCH_OBS = 3                # games seen at most this many days ...
+LAUNCH_ADD = 0.0088           # ... get this small launch allowance
 
 
 def log_slope(series):
@@ -122,29 +141,46 @@ def project_total(game, plat_slope):
     if not capped:
         return None
 
+    # Calendar view of the level: median of the last 3 days blended with
+    # the mean of the last 7 days (zero-padded for pre-release days).
     recent3 = capped[-3:]
     recent7 = capped[-7:]
-    level = (0.5 * statistics.median(recent3)
-             + 0.5 * (sum(recent7) / len(recent7)))
+    level_calendar = (0.5 * statistics.median(recent3)
+                      + 0.5 * (sum(recent7) / len(recent7)))
+    # Observed-days view: same statistics over the days that exist, so a
+    # young game's pre-release zeros do not halve its apparent strength.
+    seen = [v for v in capped if v > 0]
+    seen3 = seen[-3:]
+    seen7 = seen[-7:]
+    level_observed = (0.5 * statistics.median(seen3)
+                      + 0.5 * (sum(seen7) / len(seen7)))
+    level = ((1.0 - LEVEL_OBSERVED_MIX) * level_calendar
+             + LEVEL_OBSERVED_MIX * level_observed)
     if level <= 0:
         return None
 
-    rate = log_slope(capped)
-    rate *= observed / (observed + SHRINK)
+    rate = ((1.0 - SLOPE_RECENT_MIX) * log_slope(capped)
+            + SLOPE_RECENT_MIX * log_slope(capped[-7:]))
+    shrink = SHRINK_YOUNG if observed < YOUNG_OBS else SHRINK
+    rate *= observed / (observed + shrink)
 
     visits = game.get("visits") or 0
     fav_ratio = (game.get("favorites") or 0) / visits if visits else 0.0
-    staying = (FAV_WEIGHT * (fav_ratio - FAV_CENTER) * FAV_SCALE
-               + SESSION_WEIGHT
-               * ((game.get("avg_session_min") or 0) - SESSION_CENTER)
-               / SESSION_SCALE)
-    rate *= clamp(1.0 + staying, STAY_MIN, STAY_MAX)
+    staying = clamp(1.0
+                    + FAV_WEIGHT * (fav_ratio - FAV_CENTER) * FAV_SCALE
+                    + SESSION_WEIGHT
+                    * ((game.get("avg_session_min") or 0) - SESSION_CENTER)
+                    / SESSION_SCALE,
+                    STAY_MIN, STAY_MAX)
+    rate *= staying
+    if observed <= LAUNCH_OBS:
+        rate += LAUNCH_ADD * staying
 
     rate += PLATFORM_WEIGHT * plat_slope
     rate = clamp(rate, RATE_MIN, RATE_MAX)
 
-    # The growth rate itself fades over time: each future day adds a
-    # decayed slice of `rate` to the cumulative log-growth, and that day's
+    # The growth rate itself fades slowly: each future day adds a decayed
+    # slice of `rate` to the cumulative log-growth, and that day's
     # audience is the current level scaled by exp(cumulative).
     cumulative = 0.0
     future = 0.0
@@ -161,7 +197,12 @@ def rank_snapshot(snapshot):
     if plat < QUIET_WEEK_SLOPE:
         return []  # a sliding week: nothing breaks out, pick nothing
 
-    threshold = PICK_FRACTION * BREAKOUT_LINE
+    fraction = PICK_FRACTION
+    cap = MAX_PICKS
+    if plat < QUIET_BAND:
+        fraction *= QUIET_FRACTION  # quiet week: slightly softer bar ...
+        cap = QUIET_CAP             # ... but only a handful of names
+    threshold = fraction * BREAKOUT_LINE
     scored = []
     for game in games:
         if (game.get("visits") or 0) >= ELIGIBLE_BELOW:
@@ -170,7 +211,7 @@ def rank_snapshot(snapshot):
         if total is not None and total >= threshold:
             scored.append((game.get("id"), total))
     scored.sort(key=lambda item: (-item[1], item[0]))
-    return [game_id for game_id, _ in scored[:MAX_PICKS]]
+    return [game_id for game_id, _ in scored[:cap]]
 
 
 def rank_file(path):
